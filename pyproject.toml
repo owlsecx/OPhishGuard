@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ophishguard"
+version = "1.0"
+description = "Offline phishing email analyzer and header forensics — parses raw .eml/RFC 5322 messages, reconstructs the Received chain, evaluates SPF/DKIM/DMARC, inspects URLs and attachment metadata, and detects lookalike sender domains"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "GPL-3.0" }
+authors = [{ name = "khaled.s.haddad" }]
+keywords = ["phishing", "email", "forensics", "eml", "spf", "dkim", "dmarc", "owlsec"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+]
+
+[project.urls]
+Homepage = "https://owlsec.org"
+
+[project.scripts]
+OPhishGuard = "ophishguard.entry_point:main"
+
+[tool.setuptools]
+packages = ["ophishguard"]

@@ -1,0 +1,13 @@
+#!/usr/bin/env xdg-open
+
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OPhishGuard
+Comment=Defensive phishing email analyzer & header forensics
+Exec=OPhishGuard
+Icon=/usr/share/icons/Owl.png
+Terminal=true
+Categories=OForensics;
+Keywords=OPhishGuard;owlsec;security;forensics;email;phishing;eml;spf;dkim;dmarc;
+StartupNotify=true
