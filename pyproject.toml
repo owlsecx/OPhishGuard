@@ -8,7 +8,7 @@ version = "1.0"
 description = "Offline phishing email analyzer and header forensics — parses raw .eml/RFC 5322 messages, reconstructs the Received chain, evaluates SPF/DKIM/DMARC, inspects URLs and attachment metadata, and detects lookalike sender domains"
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "GPL-3.0" }
+license = { text = "GPL-3.0-only" }
 authors = [{ name = "khaled.s.haddad" }]
 keywords = ["phishing", "email", "forensics", "eml", "spf", "dkim", "dmarc", "owlsec"]
 classifiers = [
