@@ -23,7 +23,7 @@ _MENU_ITEMS = [
     ("9",  C.MAGENTA, "Batch Directory",     "scan a folder of .eml files"),
     ("10", C.MAGENTA, "Paste Raw Headers",   "analyse pasted header block"),
     ("11", C.MAGENTA, "Domain Checker",      "test a domain/URL for lookalikes"),
-    ("12", C.BLUE,    "Export Last Report",  "TXT / MD / JSON / CSV + clipboard"),
+    ("12", C.BLUE,    "Export Last Report",  "TXT / MD / JSON / CSV / HTML + clipboard"),
     ("S",  C.YELLOW,  "Settings",            "thresholds, trusted domains, brands ..."),
     ("A",  C.YELLOW,  "About",               "version & scoring model"),
     ("X",  C.RED,     "Exit",                ""),
@@ -44,11 +44,7 @@ def main_menu() -> None:
             print(f"  {color('['+key+']', clr):<{14 if ui._NO_COLOR else 23}}{color(f'{label:<20}', C.WHITE)} {desc_s}")
         print()
         print(color("─" * min(terminal_width(), 70), C.CYAN))
-        try:
-            choice = input(color("[»] Select option: ", C.YELLOW)).strip().upper()
-        except EOFError:
-            print(color(f"\n  [✔] Goodbye! — {__website__}\n", C.GREEN))
-            return
+        choice = input(color("[»] Select option: ", C.YELLOW)).strip().upper()
         if choice == "X":
             print(color(f"\n  [✔] Goodbye! — {__website__}\n", C.GREEN))
             sys.exit(0)
@@ -60,13 +56,10 @@ def main_menu() -> None:
             except KeyboardInterrupt:
                 warn("Operation cancelled.")
             except EOFError:
-                print()
+                raise
             except Exception as e:  # never crash the menu
                 err(f"Unexpected error: {type(e).__name__}: {e}")
-            try:
-                pause()
-            except (EOFError, KeyboardInterrupt):
-                return
+            pause()
         else:
             err(f"Unknown option '{choice}'.")
             time.sleep(1)

@@ -1,7 +1,7 @@
 
 
 from __future__ import annotations
-from .deps import Any, Dict, Path, json
+from .deps import Any, Dict, List, Path, json
 from .ui import err
 
 # ═══════════════════════════════════════════════════════════════
@@ -28,26 +28,36 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
     "recursive_dir":       True,
 }
 
+CONFIG_PROBLEMS: List[str] = []
+
+def _usable(old: Any, new: Any) -> bool:
+    if isinstance(old, bool) or isinstance(new, bool):
+        return type(old) is type(new)
+    if isinstance(old, int):
+        return isinstance(new, int) and new >= 0
+    if isinstance(old, list):
+        return isinstance(new, list) and all(isinstance(x, str) for x in new)
+    return isinstance(new, str) and bool(new)
+
 def load_config() -> Dict[str, Any]:
     cfg = dict(_DEFAULT_CONFIG)
     try:
         if _CONFIG_FILE.exists():
-            with open(_CONFIG_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                for k, v in data.items():
-                    if k not in cfg:
-                        continue
-                    if isinstance(cfg[k], bool):
-                        if isinstance(v, bool):
-                            cfg[k] = v
-                    elif isinstance(cfg[k], (int, float)) and isinstance(v, (int, float)) \
-                            and not isinstance(v, bool):
-                        cfg[k] = type(cfg[k])(v)
-                    elif isinstance(v, type(cfg[k])):
-                        cfg[k] = v
-    except (OSError, ValueError):
-        pass
+            data = json.loads(_CONFIG_FILE.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("an object with settings is expected")
+            for k, v in data.items():
+                if k not in cfg:
+                    CONFIG_PROBLEMS.append(f"unknown setting: {k}")
+                elif not _usable(cfg[k], v):
+                    CONFIG_PROBLEMS.append(f"{k}: {v!r} cannot be used, {cfg[k]!r} is")
+                else:
+                    cfg[k] = v
+            if not 0 < cfg["suspicious_at"] < cfg["phish_at"] <= 100:
+                CONFIG_PROBLEMS.append("suspicious_at must lie below phish_at, both from 1 to 100: 25 and 55 are used")
+                cfg["suspicious_at"], cfg["phish_at"] = 25, 55
+    except (OSError, ValueError) as e:
+        CONFIG_PROBLEMS.append(f"{_CONFIG_FILE} not read, defaults are used: {e}")
     return cfg
 
 def save_config(cfg: Dict[str, Any]) -> bool:

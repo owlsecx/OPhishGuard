@@ -52,6 +52,20 @@ def signal(category: str, sid: str, weight: int, severity: str, title: str,
 def sev_label(sev: str) -> str:
     return color(f"{_SEV_ICON.get(sev, '[?]')} {sev.upper():<8}", _SEV_COLOR.get(sev, C.WHITE))
 
+_VISIBLE = {c: f"\\x{c:02x}" for c in [*range(32), *range(127, 160)] if c not in (9, 10, 13)}
+_VISIBLE.update({c: f"\\u{c:04x}" for c in [0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]})
+_VISIBLE.update({c: "\\udc%02x" % (c - 0xDC00) for c in range(0xDC80, 0xDD00)})
+
+def plain(value: Any) -> Any:
+    """What a stranger wrote may steer a terminal or turn text around: shown as codes, at any depth."""
+    if isinstance(value, str):
+        return value.translate(_VISIBLE)
+    if isinstance(value, dict):
+        return {k: plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(plain(v) for v in value)
+    return value
+
 def _clip(s: str, n: int = 120) -> str:
     s = s.replace("\r", " ").replace("\n", " ")
     return s if len(s) <= n else s[: n - 1] + "…"

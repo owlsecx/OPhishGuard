@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ophishguard"
-version = "1.0"
+version = "2.0.0"
 description = "Offline phishing email analyzer and header forensics — parses raw .eml/RFC 5322 messages, reconstructs the Received chain, evaluates SPF/DKIM/DMARC, inspects URLs and attachment metadata, and detects lookalike sender domains"
 readme = "README.md"
 requires-python = ">=3.8"

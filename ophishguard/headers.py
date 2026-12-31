@@ -167,15 +167,21 @@ def analyze_received(parsed: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
 # ═══════════════════════════════════════════════════════════════
 
 def _addr(v: str) -> Tuple[str, str]:
-    name, a = parseaddr(v or "")
-    return decode_hdr(name).strip().strip('"'), a.strip().lower()
+    """Name and address. The name is decoded after both were told apart: an
+    encoded name may hold a comma or an address of its own."""
+    v = re.sub(r"\s*[\r\n]+\s*", " ", v or "")
+    m = re.fullmatch(r"\s*(.*?)\s*<([^<>]*)>\s*(?:\([^()]*\))?\s*", v, re.S)
+    name, a = m.groups() if m and "," not in m.group(2) else parseaddr(v)
+    return decode_hdr(re.sub(r'\\\\(.)', r"\\1", name.strip().strip('"'))).strip().strip('"'), a.strip().lower()
 
 def identity(parsed: Dict[str, Any]) -> Dict[str, Any]:
-    fn, fa = _addr(hget(parsed, "From"))
-    rn, ra = _addr(hget(parsed, "Reply-To"))
-    _, rp = _addr(hget(parsed, "Return-Path"))
-    sn, sa = _addr(hget(parsed, "Sender"))
-    tos = [a for _, a in getaddresses(hall(parsed, "To") + hall(parsed, "Cc")) if a]
+    def raw(name: str) -> str:
+        return next(iter(hall(parsed, name, raw=True)), "")
+    fn, fa = _addr(raw("From"))
+    _, ra = _addr(raw("Reply-To"))
+    _, rp = _addr(raw("Return-Path"))
+    _, sa = _addr(raw("Sender"))
+    tos = [a for _, a in getaddresses(hall(parsed, "To", raw=True) + hall(parsed, "Cc", raw=True)) if a]
     return {
         "from_name": fn, "from_addr": fa, "from_domain": domain_of_addr(fa),
         "reply_to": ra, "reply_domain": domain_of_addr(ra),
@@ -187,9 +193,8 @@ def identity(parsed: Dict[str, Any]) -> Dict[str, Any]:
         "x_mailer": hget(parsed, "X-Mailer") or hget(parsed, "User-Agent"),
     }
 
-_MAILER_SUSPECT = re.compile(r"phpmailer|swiftmailer|king\s*phisher|gophish|sendblaster|"
-                             r"atomic\s*mail|mass\s*mail|bulk\s*mail|the bat|php/\d|"
-                             r"python|smtplib|mailkit|leaf\s*phpmailer", re.I)
+_MAILER_KIT = re.compile(r"king\s*phisher|gophish|leaf\s*phpmailer|sendblaster|atomic\s*mail", re.I)
+_MAILER_SCRIPT = re.compile(r"phpmailer|swiftmailer|mass\s*mail|bulk\s*mail|\bphp/\d|\bpython|smtplib|mailkit", re.I)
 
 def analyze_identity(parsed: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     sig: List[Dict[str, Any]] = []
@@ -198,18 +203,17 @@ def analyze_identity(parsed: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
     if not fa:
         sig.append(signal("headers", "FROM-MISSING", 15, "high", "From header missing or unparseable",
                           "Every RFC 5322 message requires a From address.", hget(parsed, "From")))
-    elif not re.match(r"^[^@\s]+@[^@\s]+\.[a-z0-9-]{2,}$", fa):
+    elif not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s.]{2,}$", fa):
         sig.append(signal("headers", "FROM-MALFORMED", 8, "medium", "Malformed From address",
                           "The From address does not look like a valid mailbox.", fa))
     if idn["from_count"] > 1:
         sig.append(signal("headers", "FROM-MULTI", 15, "high", "Multiple From headers",
                           "Duplicate From headers are a known trick to make the client display a "
                           "different sender than the one DMARC evaluates."))
-    raw_from = hget(parsed, "From")
-    if raw_from.count("@") > 1 and fa:
-        name_part = idn["from_name"]
+    name_part = idn["from_name"]
+    if "@" in name_part and fa:
         m = re.search(r"[\w.+-]+@([\w-]+\.)+[\w-]+", name_part or "")
-        if m and m.group(0).lower() != fa:
+        if m and m.group(0).lower() != fa and not same_org(domain_of_addr(m.group(0)), fd):
             sig.append(signal("headers", "FROM-NAME-ADDR", 18, "high",
                               "Display name contains a different email address",
                               "The display name shows one address while mail actually comes from "
@@ -264,9 +268,12 @@ def analyze_identity(parsed: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
     sig.extend(_analyze_date(idn["date"], received_chain(parsed)))
     # Mailer
     xm = idn["x_mailer"]
-    if xm and _MAILER_SUSPECT.search(xm):
-        sig.append(signal("headers", "MAILER", 6, "medium", "Bulk / scripted mailer signature",
-                          "X-Mailer / User-Agent identifies a tool popular with phishing kits.", xm))
+    if xm and _MAILER_KIT.search(xm):
+        sig.append(signal("headers", "MAILER", 12, "high", "Sent by a phishing or mass-mailing kit",
+                          "The X-Mailer / User-Agent header names it.", xm))
+    elif xm and _MAILER_SCRIPT.search(xm):
+        sig.append(signal("headers", "MAILER", 3, "low", "Sent by a script, not by a mail program",
+                          "Phishing pages do that, and so does every ordinary website.", xm))
     if not idn["subject"].strip():
         sig.append(signal("headers", "SUBJ-EMPTY", 2, "low", "Empty subject", ""))
     if not idn["to"]:
@@ -296,15 +303,14 @@ def _analyze_date(date_hdr: str, hops: List[Dict[str, Any]]) -> List[Dict[str, A
         sig.append(signal("headers", "DATE-BAD", 5, "medium", "Unparseable Date header", "", date_hdr))
         return sig
     if dt.tzinfo is None:
-        sig.append(signal("headers", "DATE-NOTZ", 2, "low", "Date header without timezone", "", date_hdr))
+        if not re.search(r"-0000\s*(\(.*\))?\s*$", date_hdr):      # UTC, the sender's own zone is not told
+            sig.append(signal("headers", "DATE-NOTZ", 2, "low", "Date header without timezone", "", date_hdr))
         dt = dt.replace(tzinfo=timezone.utc)
     m = re.search(r"([+-])(\d{2})(\d{2})\s*(\(.*\))?\s*$", date_hdr.strip())
     if m:
-        off = int(m.group(2)) * 60 + int(m.group(3))
         if int(m.group(2)) > 14 or int(m.group(3)) not in (0, 30, 45):
             sig.append(signal("headers", "DATE-TZ", 4, "low", "Impossible timezone offset in Date",
                               "Real-world offsets range −12:00…+14:00 in 15/30-minute steps.", date_hdr))
-        _ = off
     ref = None
     dated = [h["date"] for h in hops if h.get("date")]
     if dated:

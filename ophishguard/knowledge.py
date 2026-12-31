@@ -65,10 +65,6 @@ BRANDS: Dict[str, List[str]] = {
     "stc":         ["stc.com.sa", "stc.com.kw"],
 }
 
-# Strings that get stripped before brand matching (so "secure-paypal-login" → paypal)
-_BRAND_NOISE = re.compile(r"(secure|login|verify|account|update|support|service|online|"
-                          r"auth|signin|portal|help|team|billing|notice|alert|my|web|mail)")
-
 URL_SHORTENERS = {
     "bit.ly", "bitly.com", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "buff.ly",
     "rebrand.ly", "cutt.ly", "shorturl.at", "rb.gy", "t.ly", "tiny.cc", "lnkd.in",
@@ -112,6 +108,20 @@ _MULTI_SUFFIX = {
     "com.bh", "com.om", "co.ae", "gov.kw", "edu.kw", "net.sa", "org.sa", "co.il",
     "com.hk", "com.tw", "co.kr", "com.pk", "com.ng", "co.id", "com.ph", "com.vn",
 }
+
+# second labels under which a country registers names: "co.uk", "com.kw", "gov.sa"
+SECOND_LEVEL = {"co", "com", "net", "org", "gov", "gob", "gouv", "govt", "edu", "ac", "or", "ne", "go", "sch", "mil", "ltd", "plc", "nom"}
+# country endings that anyone uses for anything
+GENERIC_CC = {"co", "cc", "me", "io", "tv", "ws", "su", "tk", "ml", "ga", "cf", "gq", "pw", "to", "ly", "ai", "gg", "sh", "vc", "nu", "la", "fm", "am", "st"}
+# brands whose name is also a word or a person's name: counted only next to a word of the trade
+AMBIGUOUS_BRANDS = {"apple", "chase", "meta", "steam", "stripe", "slack", "zoom", "visa", "adobe", "ebay", "amex", "zain",
+                    "ups", "irs", "stc", "nbk", "kfh", "dhl", "usps", "outlook"}
+BRAND_WORDS = set("""secure security login signin sign log verify verification account accounts update updates support service services
+    online auth portal help helpdesk team billing bill notice notification notifications alert alerts my web mail email
+    payment payments pay paid id customer customers care center centre com app store refund invoice delivery deliver tracking track
+    parcel package shipment shipping express card cards bank banking user access unlock confirm confirmation validation validate protect protection
+    safe safety inc llc ltd official desk www net org session reset password recovery gift reward rewards prize order orders
+    member membership wallet business admin administrator noreply no reply dept department office hr finance the your from via""".split())
 
 URGENCY_TERMS: List[Tuple[str, int]] = [
     (r"\burgent(ly)?\b", 3), (r"\bimmediate(ly)?\b", 3), (r"\bwithin\s+(24|48|72)\s*h(ou)?rs?\b", 4),

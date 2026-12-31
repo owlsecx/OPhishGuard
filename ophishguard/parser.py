@@ -1,7 +1,7 @@
 
 
 from __future__ import annotations
-from .deps import Any, Dict, List, Message, Path, Tuple, decode_header, email, hashlib, make_header, re
+from .deps import Any, Dict, Header, List, Message, Path, Tuple, decode_header, email, hashlib, make_header, re
 from .config import CONFIG
 
 # ═══════════════════════════════════════════════════════════════
@@ -11,15 +11,25 @@ from .config import CONFIG
 class ParseError(Exception):
     """Raised for clean, user-facing parse failures."""
 
+def _raw(value: Any) -> str:
+    """Header text; bytes above 127 are read as UTF-8, as mail programs do."""
+    if isinstance(value, Header):
+        value = b"".join(b if isinstance(b, bytes) else b.encode() for b, _ in decode_header(value)).decode("utf-8", "replace")
+    try:
+        return str(value).encode("ascii", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeError:
+        return str(value)
+
 def decode_hdr(value: Any) -> str:
-    """Decode RFC 2047 encoded-words safely."""
+    """Decode RFC 2047 encoded-words safely, on one line."""
     if value is None:
         return ""
-    s = str(value)
+    s = _raw(value)
     try:
-        return str(make_header(decode_header(s)))
+        s = str(make_header(decode_header(s))) if "=?" in s else s
     except Exception:
-        return s
+        pass
+    return re.sub(r"\s*[\r\n]+\s*", " ", s)
 
 def header_charsets(value: Any) -> List[str]:
     try:
@@ -52,6 +62,16 @@ def _filename(part: Message) -> str:
         fn = ct_name
     return decode_hdr(fn) if fn else ""
 
+_MAIL_HEADERS = {"from", "received", "message-id", "return-path", "authentication-results", "dkim-signature", "received-spf"}
+
+def split_mbox(data: bytes) -> List[bytes]:
+    """The messages of a mailbox file; any other file is one message."""
+    if not data.startswith(b"From "):
+        return [data]
+    starts = [m.start() for m in re.finditer(rb"(?m)^From \S+ .*\d{4}.*\r?\n(?=[A-Za-z][\w-]*:)", data)]
+    starts = [s for s in starts if s == 0 or data[:s].endswith((b"\n\n", b"\r\n\r\n"))]
+    return [data[a:b] for a, b in zip(starts, starts[1:] + [len(data)])] or [data]
+
 def parse_message_bytes(data: bytes, source: str = "<stdin>") -> Dict[str, Any]:
     """Parse raw RFC 5322 bytes into a normalized dict."""
     if not data or not data.strip():
@@ -67,13 +87,14 @@ def parse_message_bytes(data: bytes, source: str = "<stdin>") -> Dict[str, Any]:
         msg = email.message_from_bytes(data, policy=email.policy.compat32)
     except Exception as e:
         raise ParseError(f"Unparseable message: {e}")
-    if not msg.keys():
-        raise ParseError("No RFC 5322 headers found — is this really an email?")
+    if not {k.lower() for k in msg.keys()} & _MAIL_HEADERS:
+        raise ParseError("Outlook .msg file: save the message as .eml first." if data.startswith(b"\xd0\xcf\x11\xe0") else
+                         "None of the headers every email has was found — is this really an email?")
 
     headers: List[Tuple[str, str]] = []
     for k, v in msg.items():
         headers.append((str(k), decode_hdr(v)))
-    raw_headers: List[Tuple[str, str]] = [(str(k), str(v)) for k, v in msg.items()]
+    raw_headers: List[Tuple[str, str]] = [(str(k), _raw(v)) for k, v in msg.items()]
 
     text_parts: List[str] = []
     html_parts: List[str] = []
@@ -131,6 +152,9 @@ def parse_message_bytes(data: bytes, source: str = "<stdin>") -> Dict[str, Any]:
     text = "\n".join(text_parts)
     html_body = "\n".join(html_parts)
     lim = int(CONFIG.get("max_body_chars", 2_000_000))
+    notes = [f"only the first {lim:,} characters of a body were judged (setting max_body_chars)"] if max(len(text), len(html_body)) > lim else []
+    if any(p["type"] == "message/rfc822" for p in parts_meta):
+        notes.append("another message is attached: its text and links are judged here, its headers are not; save it and check it by itself")
     return {
         "source": source,
         "size": len(data),
@@ -144,28 +168,26 @@ def parse_message_bytes(data: bytes, source: str = "<stdin>") -> Dict[str, Any]:
         "attachments": attachments,
         "parts": parts_meta,
         "defects": sorted(set(defects)),
+        "notes": notes,
     }
 
-def parse_eml_file(path: str) -> Dict[str, Any]:
+def read_messages(path: str) -> List[Tuple[str, bytes]]:
+    """(name, bytes) of every message in a file."""
     p = Path(path).expanduser()
     if not p.exists():
         raise ParseError(f"File not found: {p}")
     if not p.is_file():
         raise ParseError(f"Not a regular file: {p}")
-    max_b = int(float(CONFIG.get("max_eml_mb", 50)) * 1024 * 1024)
+    max_b = int(CONFIG.get("max_eml_mb", 50)) * 1024 * 1024
     try:
-        sz = p.stat().st_size
+        with open(p, "rb") as f:
+            data = f.read(max_b + 1)
     except OSError as e:
-        raise ParseError(f"Cannot stat {p}: {e}")
-    if sz > max_b:
-        raise ParseError(f"File too large ({sz:,} bytes > {max_b:,}); raise max_eml_mb in settings.")
-    try:
-        data = p.read_bytes()
-    except PermissionError:
-        raise ParseError(f"Permission denied: {p}")
-    except OSError as e:
-        raise ParseError(f"Cannot read {p}: {e}")
-    return parse_message_bytes(data, str(p))
+        raise ParseError(f"Cannot read {p}: {e.strerror}")
+    if len(data) > max_b:
+        raise ParseError(f"File larger than {max_b:,} bytes; raise max_eml_mb in settings.")
+    parts = split_mbox(data)
+    return [(str(p) if len(parts) == 1 else f"{p}#{i}", part) for i, part in enumerate(parts, 1)]
 
 _MAGIC: List[Tuple[bytes, str]] = [
     (b"MZ", "PE/DOS executable"), (b"\x7fELF", "ELF executable"),

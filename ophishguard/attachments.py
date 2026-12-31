@@ -20,7 +20,7 @@ def _exts(name: str) -> List[str]:
     n = name.strip().strip(".").lower()
     n = re.sub(r"[\u202e\u202d\u200e\u200f]", "", n)
     parts = n.split(".")
-    return parts[1:] if len(parts) > 1 else []
+    return [p.strip() for p in parts[1:]]
 
 def analyze_attachment(a: Dict[str, Any]) -> Dict[str, Any]:
     name = a.get("filename", "")
@@ -56,7 +56,8 @@ def analyze_attachment(a: Dict[str, Any]) -> Dict[str, Any]:
     if magic == "HTML document" and ext not in ("html", "htm", "shtml", "xhtml"):
         flags.append(("magic-html", 12, f"content is HTML despite the .{ext or '?'} name"))
     if magic.startswith("ZIP") and ext not in RISKY_EXT_CONTAINER and ext not in (
-            "docx", "xlsx", "pptx", "odt", "ods", "odp", "jar", "apk", "epub", "docm", "xlsm", "pptm"):
+            "docx", "xlsx", "pptx", "odt", "ods", "odp", "odg", "ott", "jar", "apk", "epub", "docm", "xlsm", "pptm", "xlsb", "dotx", "dotm",
+            "xltx", "xltm", "xlam", "potx", "potm", "ppsx", "ppsm", "vsdx", "kmz", "xps", "oxps", "pages", "numbers", "key", "xpi", "whl", "3mf", "cbz"):
         flags.append(("magic-zip", 8, f"ZIP content behind a .{ext or '?'} name"))
     if magic.startswith("OLE2") and ext in ("pdf", "jpg", "png", "txt"):
         flags.append(("magic-ole", 12, f"OLE/Office content behind a .{ext} name"))
@@ -88,7 +89,7 @@ def analyze_attachments(parsed: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], D
                           "; ".join(f[2] for f in a["flags"]),
                           f"{a['content_type']} {a['size']:,}B sha256={a['sha256'][:16]}…"))
     if any(a["ext"] in RISKY_EXT_CONTAINER for a in atts) and re.search(
-            r"\b(password|passcode|pwd)\s*[:=]?\s*\S{3,}", (parsed.get("text", "") + html_to_text(parsed.get("html", "") or "")), re.I):
+            r"\b(password|passcode|pwd)\s*(is|[:=])[\s:=]*\S{3,}", (parsed.get("text", "") + html_to_text(parsed.get("html", "") or "")), re.I):
         sig.append(signal("attachments", "ATT-PWZIP", 15, "high",
                           "Archive with a password supplied in the body",
                           "Encrypted archives defeat attachment scanning — a classic malware delivery trick."))

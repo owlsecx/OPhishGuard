@@ -1,6 +1,8 @@
 
 
 from __future__ import annotations
+from .knowledge import SECOND_LEVEL
+from .knowledge import ABUSED_HOSTS
 from .deps import ipaddress, parseaddr
 from .config import CONFIG
 from .knowledge import _MULTI_SUFFIX
@@ -22,9 +24,13 @@ def registrable(domain: str) -> str:
     if not d or is_ip(d):
         return d
     parts = d.split(".")
+    # every customer of a hosting service has a name of their own below it
+    for i in range(1, len(parts)):
+        if ".".join(parts[i:]) in ABUSED_HOSTS:
+            return ".".join(parts[i - 1:])
     if len(parts) <= 2:
         return d
-    if ".".join(parts[-2:]) in _MULTI_SUFFIX:
+    if ".".join(parts[-2:]) in _MULTI_SUFFIX or len(parts[-1]) == 2 and parts[-2] in SECOND_LEVEL:
         return ".".join(parts[-3:])
     return ".".join(parts[-2:])
 

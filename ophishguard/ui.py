@@ -38,7 +38,8 @@ def _strip_ansi(s: str) -> str:
     return re.sub(r"\033\[[0-9;]*m", "", s)
 
 def clear() -> None:
-    os.system("cls" if os.name == "nt" else "clear")
+    if sys.stdout.isatty():
+        print("\033[H\033[2J", end="", flush=True)
 
 def pause() -> None:
     input(color("\n[↩] Press Enter to return...", C.YELLOW))
@@ -124,28 +125,12 @@ def wrap_print(text: str, indent: int = 6, clr: str = C.DIM) -> None:
 
 def ask(prompt: str, default: str = "") -> str:
     suffix = f" [{default}]" if default else ""
-    try:
-        v = input(color(f"  [»] {prompt}{suffix}: ", C.CYAN)).strip()
-    except EOFError:
-        v = ""
-    return v or default
+    return input(color(f"  [»] {prompt}{suffix}: ", C.CYAN)).strip() or default
 
 def confirm(prompt: str, default: bool = False) -> bool:
     d = "Y/n" if default else "y/N"
-    try:
-        v = input(color(f"  [»] {prompt} [{d}]: ", C.YELLOW)).strip().lower()
-    except EOFError:
-        v = ""
+    v = input(color(f"  [»] {prompt} [{d}]: ", C.YELLOW)).strip().lower()
     if not v:
         return default
     return v in ("y", "yes")
 
-def menu_choice(options: Dict[str, str], prompt: str = "Choose") -> Optional[str]:
-    """Display a numbered menu and return the key chosen."""
-    for k, v in options.items():
-        print(f"  {color('['+k+']', C.GREEN)}  {color(v, C.WHITE)}")
-    print()
-    ch = input(color(f"  [»] {prompt}: ", C.CYAN)).strip().upper()
-    if ch not in options:
-        err("Invalid choice."); return None
-    return ch

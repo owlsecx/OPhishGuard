@@ -1,7 +1,7 @@
 
 
 from __future__ import annotations
-from .deps import Any, Dict, List, Path, re
+from .deps import Any, Dict, List, Path, Tuple, os, re
 from .scoring import VERDICTS, analyze_file, verdict_color
 from .signals import _clip
 from .ui import color, progress_bar, section, table
@@ -10,32 +10,30 @@ from .ui import color, progress_bar, section, table
 # BATCH — DIRECTORY SCAN
 # ═══════════════════════════════════════════════════════════════
 
-_MAIL_EXT = {".eml", ".msg.eml", ".txt", ".mbox_part", ".mail", ".rfc822", ""}
-
-def find_emls(directory: str, recursive: bool = True) -> List[Path]:
-    d = Path(directory).expanduser()
-    if not d.is_dir():
-        return []
-    it = d.rglob("*") if recursive else d.glob("*")
-    out = []
-    for p in it:
-        try:
-            if p.is_file() and (p.suffix.lower() in (".eml", ".rfc822", ".mail") or
-                                (p.suffix == "" and _looks_like_mail(p))):
+def find_emls(directory: str, recursive: bool = True) -> Tuple[List[Path], List[str]]:
+    """(files with mail, folders that could not be read). A Maildir names its
+    files "1700000000.M1P2.host:2,S", so the name alone does not tell."""
+    out: List[Path] = []
+    unread: List[str] = []
+    for root, dirs, names in os.walk(Path(directory).expanduser(), onerror=lambda e: unread.append(f"{e.filename}: {e.strerror}")):
+        if not recursive:
+            dirs.clear()
+        dirs.sort()
+        for name in sorted(names):
+            p = Path(root) / name
+            if p.is_file() and (p.suffix.lower() in (".eml", ".rfc822", ".mail") or _looks_like_mail(p)):
                 out.append(p)
-        except OSError:
-            continue
-        if len(out) >= 10000:
-            break
-    return sorted(out)
+    return out, unread
 
 def _looks_like_mail(p: Path) -> bool:
     try:
         with open(p, "rb") as f:
-            head = f.read(2048)
+            head = f.read(4096)
     except OSError:
         return False
-    return bool(re.search(rb"(?im)^(received|from|message-id|subject|return-path):", head))
+    head = head[head.find(b"\n") + 1:] if head.startswith(b"From ") else head
+    names = {n.lower() for n in re.findall(rb"(?m)^([A-Za-z][\w-]*):", re.split(rb"\r?\n\r?\n", head, maxsplit=1)[0])}
+    return bool(re.match(rb"[A-Za-z][\w-]*:", head)) and len(names & {b"received", b"from", b"message-id", b"subject", b"return-path", b"date", b"to"}) > 1
 
 def run_batch(paths: List[Path], headers_only: bool = False, live: bool = True) -> List[Dict[str, Any]]:
     reports = []
@@ -43,7 +41,7 @@ def run_batch(paths: List[Path], headers_only: bool = False, live: bool = True) 
     for i, p in enumerate(paths, 1):
         if live:
             print("\r" + progress_bar(i, total, label=_clip(p.name, 30)) + " " * 6, end="", flush=True)
-        reports.append(analyze_file(str(p), headers_only=headers_only))
+        reports.extend(analyze_file(str(p), headers_only=headers_only))
     if live and total:
         print()
     return reports

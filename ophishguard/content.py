@@ -10,13 +10,16 @@ from .signals import _clip, signal
 from .urls import _host_from
 
 # ═══════════════════════════════════════════════════════════════
-# MODULE — BATCH AUDIT
 # ═══════════════════════════════════════════════════════════════
 # ═══════════════════════════════════════════════════════════════
 # CONTENT HEURISTICS
 # ═══════════════════════════════════════════════════════════════
 
 _B64_BLOB = re.compile(r"(?:[A-Za-z0-9+/]{4}){60,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
+
+def _luhn(number: str) -> bool:
+    digits = [int(c) for c in reversed(number) if c.isdigit()]
+    return sum(d if i % 2 == 0 else d * 2 - 9 * (d > 4) for i, d in enumerate(digits)) % 10 == 0 and len(set(digits)) > 1
 
 def _match_terms(text: str, terms: List[Tuple[str, int]]) -> List[Tuple[str, int]]:
     hits = []
@@ -68,15 +71,16 @@ def analyze_content(parsed: Dict[str, Any], idn: Dict[str, Any], hp: Any) -> Tup
     if len(norm - {"utf8"}) >= 2 or (len(norm) >= 3):
         sig.append(signal("content", "MIXED-CHARSET", 4, "low", "Multiple character sets in one message",
                           "Mixing charsets helps evade keyword filters.", ", ".join(sorted(cs))))
-    zw = sum(corpus.count(c) for c in ZERO_WIDTH) + sum(html_body.count(e) for e in
-                                                         ("&#8203;", "&#x200b;", "&zwnj;", "&zwj;", "&#173;"))
+    # inside words of a script that has no use for them; newsletters fill their preview line with them
+    zw = len(re.findall(rf"(?<=[A-Za-z])[{ZERO_WIDTH}]+(?=[A-Za-z])", corpus))
     if zw >= 3:
-        sig.append(signal("content", "ZERO-WIDTH", 8, "medium", f"Zero-width / soft-hyphen characters ({zw})",
+        sig.append(signal("content", "ZERO-WIDTH", 8, "medium", f"Words split by invisible characters ({zw})",
                           "Invisible characters split words so filters cannot match them."))
     if hp is not None:
         hidden = " ".join(hp.hidden_parts)
         data["hidden_text_chars"] = len(hidden)
-        if len(hidden) > 40:
+        words = re.findall(r"[^\W_]{2,}", hidden)
+        if len(words) > 60:                     # a preview line for the list of mails is shorter
             sig.append(signal("content", "HIDDEN-TEXT", 8, "medium", "Hidden text in HTML body",
                               "display:none / zero-size / white-on-white text is used to poison spam "
                               "classifiers with benign words.", _clip(hidden, 120)))
@@ -113,7 +117,7 @@ def analyze_content(parsed: Dict[str, Any], idn: Dict[str, Any], hp: Any) -> Tup
         if hp.base_href:
             sig.append(signal("content", "BASE-HREF", 5, "medium", "<base href> rewrites all relative links",
                               "Used to hide the real destination of links.", hp.base_href))
-        if re.search(r"on(load|error|click|mouseover)\s*=", html_body, re.I):
+        if re.search(r"<[^>]*\son(load|error|click|mouseover)\s*=", html_body, re.I):
             sig.append(signal("content", "JS-EVENT", 6, "medium", "Inline JavaScript event handlers", "", ""))
         img_only = html_body and len(visible.strip()) < 40 and len(hp.images) >= 1
         if img_only:
@@ -121,7 +125,9 @@ def analyze_content(parsed: Dict[str, Any], idn: Dict[str, Any], hp: Any) -> Tup
                               "Text rendered as an image evades content filters.", ""))
     # base64 blobs in visible text / html (outside attachments)
     blob_src = html_body + "\n" + text
-    blobs = [m.group(0) for m in _B64_BLOB.finditer(blob_src)]
+    # pictures inside the HTML and long tracking links are no hidden payload
+    blob_text = re.sub(r"data:(?:image/(?!svg)|font/)[\w.+-]+;base64,[A-Za-z0-9+/=\s]+|\b(?:https?://|www\.)[^\s<>\"']+", " ", blob_src)
+    blobs = [m.group(0) for m in _B64_BLOB.finditer(blob_text)]
     big = []
     for b in blobs[:20]:
         try:
@@ -141,8 +147,9 @@ def analyze_content(parsed: Dict[str, Any], idn: Dict[str, Any], hp: Any) -> Tup
                           "", ""))
     if html_body and not text.strip() and len(html_body) > 0:
         sig.append(signal("content", "HTML-ONLY", 1, "info", "HTML-only message (no text/plain part)", "", ""))
-    if re.search(r"\b(?:\d[ -]*?){13,16}\b", corpus) and re.search(r"\bcvv|card\b", corpus, re.I):
-        sig.append(signal("content", "CARD", 6, "medium", "Asks about card numbers / CVV", "", ""))
+    cards = [m for m in re.findall(r"(?<!\d)\d(?:[ -]?\d){12,15}(?!\d)", corpus) if _luhn(m)]
+    if cards and re.search(r"\b(cvv|card)\b", corpus, re.I):
+        sig.append(signal("content", "CARD", 6, "medium", "A payment card number stands in the text", "", ""))
     greet = re.search(r"\b(dear|hello|hi)\s+([\w.+-]+@[\w.-]+)", corpus, re.I)
     if greet:
         sig.append(signal("content", "GREET-EMAIL", 4, "low", "Greets recipient by email address",

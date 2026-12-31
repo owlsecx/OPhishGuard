@@ -8,7 +8,7 @@ from .constants import __author__, __version__, __website__
 from .domains import idna_decode, norm_domain, registrable
 from .export import _safe_name, offer_export, urls_to_csv
 from .html import html_to_text
-from .parser import ParseError, parse_eml_file, parse_message_bytes
+from .parser import ParseError, parse_message_bytes, read_messages
 from .render import render_attachments, render_auth, render_received, render_report, render_signals, render_summary, render_urls, render_verdict
 from .reputation import lookalike_check, skeleton
 from .save import offer_clipboard, offer_save
@@ -25,7 +25,7 @@ _LAST: Dict[str, Any] = {"report": None, "parsed": None}
 
 def _ask_eml() -> Optional[str]:
     last = _LAST.get("report")
-    dflt = last.get("source", "") if last else ""
+    dflt = last.get("source", "") if last and Path(last.get("source", "")).is_file() else ""
     p = ask("Path to .eml file", dflt).strip("'\"")
     if not p:
         err("No file given.")
@@ -39,7 +39,15 @@ def _ask_eml() -> Optional[str]:
 def _load(path: str, headers_only: bool = False) -> Optional[Dict[str, Any]]:
     info(f"Parsing {path} (attachments are hashed in memory, never opened)…")
     try:
-        parsed = parse_eml_file(path)
+        messages = read_messages(path)
+        name, data = messages[0]
+        if len(messages) > 1:
+            n = ask(f"The file holds {len(messages)} messages. Which one", "1")
+            if not n.isdigit() or not 1 <= int(n) <= len(messages):
+                err("No such message. Use Batch Directory for all of them.")
+                return None
+            name, data = messages[int(n) - 1]
+        parsed = parse_message_bytes(data, name)
     except ParseError as e:
         err(str(e))
         return None
@@ -169,12 +177,16 @@ def module_content() -> None:
         print()
         for ln in body.splitlines()[:60]:
             print(color("  │ " + _clip(ln, 100), C.DIM))
+        if len(body.splitlines()) > 60:
+            info(f"… {len(body.splitlines()) - 60} more lines")
 
 def module_batch() -> None:
     print_header("Batch Directory Scan")
     d = ask("Directory containing .eml files", str(Path.cwd())).strip("'\"")
     rec = confirm("Recurse into subdirectories?", bool(CONFIG.get("recursive_dir", True)))
-    paths = find_emls(d, rec)
+    paths, unread = find_emls(d, rec)
+    for u in unread:
+        warn(f"Not read: {u}")
     if not paths:
         err("No email files found.")
         return
@@ -282,17 +294,17 @@ def module_settings() -> None:
         elif isinstance(cur, (int, float)):
             v = ask(f"New value for {k}", str(cur))
             try:
-                nv = type(cur)(float(v))
+                nv = type(cur)(v)
                 if nv < 0:
                     raise ValueError
                 CONFIG[k] = nv
             except ValueError:
-                err("Must be a non-negative number.")
+                err("Must be a whole number from 0.")
                 continue
         else:
             CONFIG[k] = ask(f"New value for {k}", str(cur))
-        if int(CONFIG["suspicious_at"]) >= int(CONFIG["phish_at"]):
-            warn("suspicious_at must be below phish_at — restoring defaults for both.")
+        if not 0 < CONFIG["suspicious_at"] < CONFIG["phish_at"] <= 100:
+            warn("suspicious_at must lie below phish_at, both from 1 to 100 — restoring defaults for both.")
             CONFIG["suspicious_at"], CONFIG["phish_at"] = 25, 55
         if save_config(CONFIG):
             ok(f"Saved → {_CONFIG_FILE}")

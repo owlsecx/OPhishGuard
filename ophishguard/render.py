@@ -21,6 +21,8 @@ def score_bar(score: float, width: int = 30) -> str:
 
 def render_verdict(rep: Dict[str, Any]) -> None:
     section("Verdict")
+    for n in rep.get("notes", []):
+        warn(n)
     v = rep.get("verdict", "?")
     print(f"  │ Score    : {score_bar(rep.get('score', 0))} "
           + color(f"{rep.get('score', 0):>3}/100", verdict_color(v)))
@@ -163,5 +165,3 @@ def render_report(rep: Dict[str, Any], full: bool = True) -> None:
             render_urls(rep)
             render_attachments(rep)
     render_signals(rep)
-    for e in rep.get("errors", []):
-        warn(f"Analyzer error (skipped): {e}")

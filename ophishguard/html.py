@@ -8,14 +8,20 @@ from .deps import Any, Dict, HTMLParser, List, Optional, Tuple, re
 # ═══════════════════════════════════════════════════════════════
 
 _HIDDEN_STYLE = re.compile(
-    r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(\.0+)?(px|pt|em|%)?\s*(;|$)|"
-    r"opacity\s*:\s*0(\.0+)?\s*(;|$)|max-height\s*:\s*0|height\s*:\s*0(px)?\s*;?\s*overflow\s*:\s*hidden|"
-    r"color\s*:\s*(#fff(fff)?|white|transparent)\b", re.I)
+    r"display\s*:\s*none|visibility\s*:\s*hidden|(?<![\w-])font-size\s*:\s*0(\.0+)?(px|pt|em|%)?\s*(!important\s*)?(;|$)|"
+    r"(?<![\w-])opacity\s*:\s*0(\.0+)?\s*(;|$)|max-height\s*:\s*0(px)?\s*(;|$)|(?<![\w-])height\s*:\s*0(px)?\s*;?\s*overflow\s*:\s*hidden", re.I)
+_WHITE = r"(?:#fff(?:fff)?\b|white\b|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))"
+_WHITE_TEXT = re.compile(rf"(?<![\w-])color\s*:\s*(?:{_WHITE}|transparent\b)", re.I)
+_BACKGROUND = re.compile(r"(?<![\w-])background(?:-color|-image)?\s*:\s*([^;]+)", re.I)
+# elements that end an open one of the same kind when their end tag is left out
+_CLOSED_BY = {"p": {"p", "div", "table", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "form", "blockquote", "section"},
+              "li": {"li"}, "td": {"td", "th", "tr"}, "th": {"td", "th", "tr"}, "tr": {"tr"}, "option": {"option"}}
 
 class _MailHTML(HTMLParser):
     """Collects anchors, forms, scripts, hidden text, images and visible text."""
 
-    _VOID = {"br", "img", "hr", "input", "meta", "link", "area", "base", "col", "wbr", "source"}
+    _VOID = {"br", "img", "hr", "input", "meta", "link", "area", "base", "col", "wbr", "source",
+             "embed", "param", "track"}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -32,17 +38,28 @@ class _MailHTML(HTMLParser):
         self._a_stack: List[Dict[str, str]] = []
         self._hidden_depth = 0
         self._stack: List[Tuple[str, bool]] = []
+        self._shade: List[bool] = []          # does the element stand on something that is not white?
         self._in_script = False
         self._in_style = False
         self._form: Optional[Dict[str, Any]] = None
+        self.broken = ""
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         a = {k.lower(): (v or "") for k, v in attrs}
         tag = tag.lower()
         style = a.get("style", "")
-        hidden = bool(_HIDDEN_STYLE.search(style)) or "hidden" in a and tag != "input"
+        while self._stack and tag in _CLOSED_BY.get(self._stack[-1][0], ()):
+            self._pop(len(self._stack) - 1)
+        bg = _BACKGROUND.search(style)
+        paint = (bg.group(1) if bg else a.get("bgcolor", "") or a.get("background", "")).strip()
+        shaded = self._shade[-1] if self._shade else False
+        if paint and not re.match(r"none|transparent|inherit|initial", paint, re.I):
+            shaded = not re.fullmatch(_WHITE + r"(\s*!important)?", paint, re.I)
+        hidden = bool(_HIDDEN_STYLE.search(style)) or "hidden" in a and tag != "input" \
+            or bool(_WHITE_TEXT.search(style)) and not shaded
         if tag not in self._VOID:
             self._stack.append((tag, hidden))
+            self._shade.append(shaded)
             if hidden:
                 self._hidden_depth += 1
         if tag == "a":
@@ -75,6 +92,10 @@ class _MailHTML(HTMLParser):
         elif tag == "base" and a.get("href"):
             self.base_href = a["href"].strip()
 
+    def _pop(self, i: int) -> None:
+        self._hidden_depth -= sum(h for _, h in self._stack[i:])
+        del self._stack[i:], self._shade[i:]
+
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
         if tag == "a" and self._a_stack:
@@ -88,10 +109,7 @@ class _MailHTML(HTMLParser):
         # unwind to matching tag (tolerant of sloppy HTML)
         for i in range(len(self._stack) - 1, -1, -1):
             if self._stack[i][0] == tag:
-                for _, h in self._stack[i:]:
-                    if h:
-                        self._hidden_depth = max(0, self._hidden_depth - 1)
-                del self._stack[i:]
+                self._pop(i)
                 break
         if tag in ("p", "div", "tr", "li", "h1", "h2", "h3", "table"):
             self.text_parts.append("\n")
@@ -112,8 +130,8 @@ def parse_html(markup: str) -> _MailHTML:
     try:
         p.feed(markup)
         p.close()
-    except Exception:  # HTMLParser is tolerant, but never let a bad mail kill us
-        pass
+    except Exception as e:  # HTMLParser is tolerant, but never let a bad mail kill us
+        p.broken = f"the HTML could be read only in part ({type(e).__name__})"
     for rec in p.links:
         rec["text"] = re.sub(r"\s+", " ", rec["text"]).strip()
     return p

@@ -1,10 +1,13 @@
 
 
 from __future__ import annotations
+from .knowledge import BRAND_WORDS
+from .knowledge import AMBIGUOUS_BRANDS
+from .knowledge import GENERIC_CC
 from .deps import Any, Dict, List, Tuple, re, unicodedata
 from .config import CONFIG
 from .domains import idna_decode, is_ip, is_trusted, norm_domain, registrable, tld_of
-from .knowledge import ABUSED_HOSTS, BRANDS, FREEMAIL, HOMOGLYPHS, MULTI_GLYPHS, SUSPICIOUS_TLDS, ZERO_WIDTH, _BRAND_NOISE
+from .knowledge import ABUSED_HOSTS, BRANDS, FREEMAIL, HOMOGLYPHS, MULTI_GLYPHS, SUSPICIOUS_TLDS, ZERO_WIDTH
 from .signals import signal
 
 # ═══════════════════════════════════════════════════════════════
@@ -71,15 +74,56 @@ def scripts_in(s: str) -> List[str]:
         except ValueError:
             continue
         found.add(name.split(" ")[0])
-    return sorted(found)
+    return sorted(found - {"LATIN", "MODIFIER"})
+
+def _national(reg: str, legit: str) -> bool:
+    """amazon.fr, paypal.com.mx: a brand's own name under a country, most likely its own site."""
+    name, _, suffix = reg.partition(".")
+    cc = suffix.rsplit(".", 1)[-1]
+    return name == registrable(legit).split(".")[0] and len(cc) == 2 and cc.isalpha() and cc not in GENERIC_CC
+
+def _typo(a: str, b: str) -> int:
+    """Edit distance if it is one that a typing slip or a forger makes, else 0."""
+    if a == b or not a or a[0] != b[0] and len(b) < 8:
+        return 0
+    dist = levenshtein(a, b, 2)
+    if dist == 1 and len(b) >= 6 and b not in ("stripe", "google") or dist == 2 and len(b) >= 8 and a[0] == b[0]:
+        return dist
+    # short names that are words: only a doubled letter or two letters swapped
+    if 5 <= len(b) and dist == 1 and (sorted(a) == sorted(b) or len(a) > len(b) and re.sub(r"(.)\1", r"\1", a) == re.sub(r"(.)\1", r"\1", b)):
+        return dist
+    return 0
+
+def _combo(label: str, brand: str) -> bool:
+    """Is the brand's name put together with other words in this label?"""
+    bsk = skeleton(brand)
+    words = [w for w in re.split(r"[-_]", label) if w]
+    sk = [skeleton(w) for w in words]
+    if brand not in AMBIGUOUS_BRANDS:
+        return len(bsk) >= 4 and bsk in "".join(sk) or any(_typo(x, bsk) for x in sk) and len(sk) > 1
+    joined = "".join(sk)
+    if bsk not in joined or joined == bsk:
+        return False
+    before, _, after = joined.partition(bsk)
+    return all(_trade(rest) for rest in (before, after))
+
+def _trade(text: str) -> bool:
+    """Is the text made of words such as "support", "login" or digits only?"""
+    if not text:
+        return True
+    words = {skeleton(w) for w in BRAND_WORDS}
+    return any(text[:n] in words and _trade(text[n:]) for n in range(1, len(text) + 1))
 
 def legit_for_brand(domain: str, brand: str, brands: Dict[str, List[str]]) -> bool:
     r = registrable(domain)
     d = norm_domain(domain)
     for legit in brands.get(brand, []):
-        if r == registrable(legit) or d == legit or d.endswith("." + legit):
+        if r == registrable(legit) or d == legit or d.endswith("." + legit) or _national(r, legit):
             return True
     return False
+
+_WORDS = {"goggle", "goggles", "googol", "finance", "shopify"}
+_STRONG = ("homoglyph", "typosquat", "brand-as")
 
 def lookalike_check(domain: str) -> List[Dict[str, Any]]:
     """Return lookalike hits: {brand, legit, technique, distance}."""
@@ -91,68 +135,53 @@ def lookalike_check(domain: str) -> List[Dict[str, Any]]:
     uni = idna_decode(d)
     reg = registrable(uni)
     label = reg.split(".")[0] if reg else ""
+    hosted = registrable(d).split(".", 1)[-1] in ABUSED_HOSTS
     sk_label = skeleton(label)
-    sk_full = skeleton(uni.rsplit(".", 1)[0] if "." in uni else uni)
-    labels = [skeleton(x) for x in uni.split(".")[:-1]]
+    subs = uni[: -len(reg)].strip(".").split(".") if reg and uni.endswith(reg) and uni != reg else []
     for brand, legit in brands.items():
-        if legit_for_brand(d, brand, brands):
-            continue
         bsk = skeleton(brand)
-        if len(bsk) < 3:
+        if len(bsk) < 3 or legit_for_brand(d, brand, brands):
             continue
-        legit0 = legit[0] if legit else brand
-        # 1. exact skeleton collision (homoglyph / digit swap)
+        hit = None
         if sk_label == bsk and label != brand:
-            hits.append({"brand": brand, "legit": legit0, "technique": "homoglyph/char-substitution",
-                         "distance": 0})
-            continue
-        # 2. edit distance on the registrable label (typosquat)
-        if len(bsk) >= 5 and sk_label and sk_label != bsk:
-            dist = levenshtein(sk_label, bsk, 2)
-            if dist <= (1 if len(bsk) < 7 else 2):
-                hits.append({"brand": brand, "legit": legit0, "technique": "typosquat (edit distance)",
-                             "distance": dist})
-                continue
-        # 3. brand embedded in registrable label (combosquat: paypal-secure.com)
-        stripped = _BRAND_NOISE.sub("", sk_label)
-        if len(bsk) >= 4 and bsk in sk_label and sk_label != bsk:
-            hits.append({"brand": brand, "legit": legit0, "technique": "combosquat (brand + words)",
-                         "distance": len(sk_label) - len(bsk)})
-            continue
-        if len(bsk) >= 5 and stripped and stripped != sk_label and levenshtein(stripped, bsk, 1) <= 1:
-            hits.append({"brand": brand, "legit": legit0, "technique": "combosquat (typo + words)",
-                         "distance": 1})
-            continue
-        # 4. brand used as a subdomain of an unrelated domain (paypal.com.evil.tld)
-        if len(bsk) >= 4 and any(l == bsk for l in labels[:-1]):
-            hits.append({"brand": brand, "legit": legit0, "technique": "brand-as-subdomain",
-                         "distance": 0})
-            continue
-        # 5. TLD swap: paypal.co / paypal-com.net
-        if sk_label == bsk and reg not in [registrable(x) for x in legit]:
-            hits.append({"brand": brand, "legit": legit0, "technique": "TLD swap", "distance": 0})
-        _ = sk_full
+            hit = ("homoglyph/char-substitution", 0)
+        elif sk_label == bsk:
+            hit = ("brand name on a hosting service", 1) if hosted else ("TLD swap", 1)
+        elif _typo(sk_label, bsk) and label not in _WORDS:
+            hit = ("typosquat (edit distance)", _typo(sk_label, bsk))
+        elif _combo(label, brand):
+            hit = ("combosquat (brand + words)", 1 + abs(len(sk_label) - len(bsk)))
+        else:
+            for i, sub in enumerate(subs):
+                follows = subs[i + 1] if i + 1 < len(subs) else ""
+                if skeleton(sub) == bsk and (follows in ("com", "net", "org") or len(follows) == 2):
+                    hit = ("brand-as-subdomain", 0)          # paypal.com.example.net
+                elif skeleton(sub) == bsk and len(bsk) >= 4 or _combo(sub, brand):
+                    hit = hit or ("brand in a subdomain", 5)  # so do companies with their own services
+        if hit:
+            hits.append({"brand": brand, "legit": legit[0] if legit else brand, "technique": hit[0], "distance": hit[1]})
     # keep the strongest few
     hits.sort(key=lambda h: (h["distance"], h["technique"] != "homoglyph/char-substitution"))
     return hits[:3]
 
 def brand_in_text(s: str) -> List[str]:
-    """Brands mentioned in a display name / subject (word-ish match on skeleton)."""
+    """Brands named in a display name, subject or link text, word by word."""
     if not s:
         return []
-    sk = skeleton(s)
-    words = set(re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKC", s).lower()))
+    s = "".join(c for c in unicodedata.normalize("NFKC", s) if c not in ZERO_WIDTH)
+    words = [skeleton(w) for w in re.findall(r"[^\W_]+", s)]
+    # "bank of america", "Pay Pal", "office 365"
+    joined = set(words) | {"".join(words[i:i + n]) for n in (2, 3) for i in range(len(words) - n + 1)}
+    trade = {skeleton(w) for w in BRAND_WORDS}
     out = []
     for brand in all_brands():
-        if len(brand) < 3:
+        bsk = skeleton(brand)
+        if len(bsk) < 3 or bsk not in joined:
             continue
-        if brand in words or (len(brand) >= 5 and skeleton(brand) in sk):
-            out.append(brand)
-    # "bank of america" / "wells fargo" / "american express"
-    sp = re.sub(r"[^a-z]", "", s.lower())
-    for brand in ("bankofamerica", "wellsfargo", "americanexpress"):
-        if brand in sp and brand not in out:
-            out.append(brand)
+        if brand in AMBIGUOUS_BRANDS and not (len(words) == 1 and brand not in ("zain", "chase") or
+                                              all(w == bsk or w in trade or w.isdigit() for w in words)):
+            continue
+        out.append(brand)
     return out
 
 def analyze_sender(parsed: Dict[str, Any], idn: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -167,21 +196,22 @@ def analyze_sender(parsed: Dict[str, Any], idn: Dict[str, Any]) -> Tuple[List[Di
                               f"Displayed as '{idna_decode(fd)}'. IDNs are frequently abused for "
                               "visually identical spoofs.", fd))
         uni = idna_decode(fd)
-        scr = scripts_in(uni)
-        if scr and any(c.isascii() and c.isalpha() for c in uni):
+        # one label in two scripts; "пример.com" is none
+        scr = next((scripts_in(l) for l in uni.split(".") if scripts_in(l) and re.search(r"[a-z]", l)), [])
+        if scr:
             sig.append(signal("sender", "IDN-MIXED", 14, "high", "Mixed-script sender domain",
                               "Latin mixed with " + ", ".join(scr) + " characters — a homograph attack.", uni))
         hits = lookalike_check(fd)
         data["lookalikes"] = hits
         for h in hits[:1]:
-            w = 25 if h["technique"].startswith(("homoglyph", "typosquat", "brand-as")) else 18
-            sig.append(signal("sender", "LOOKALIKE", w, "critical" if w >= 25 else "high",
+            w = 25 if h["technique"].startswith(_STRONG) else 8 if h["technique"].startswith("brand in") else 18
+            sig.append(signal("sender", "LOOKALIKE", w, "critical" if w >= 25 else "high" if w > 8 else "medium",
                               f"Lookalike of {h['legit']} ({h['technique']})",
                               f"Sender domain '{uni}' imitates the '{h['brand']}' brand but is not one of "
                               "its registered domains.", fd))
         if tld_of(fd) in SUSPICIOUS_TLDS:
             sig.append(signal("sender", "TLD", 5, "low", f"Sender uses high-abuse TLD .{tld_of(fd)}", "", fd))
-        if registrable(fd) in ABUSED_HOSTS or any(fd.endswith("." + a) for a in ABUSED_HOSTS):
+        if any(fd.endswith("." + a) for a in ABUSED_HOSTS):
             sig.append(signal("sender", "FREEHOST", 8, "medium", "Sender domain on a free hosting platform",
                               "", fd))
         if len(fd.split(".")) >= 5:
@@ -215,7 +245,7 @@ def analyze_sender(parsed: Dict[str, Any], idn: Dict[str, Any]) -> Tuple[List[Di
             sig.append(signal("sender", "NAME-HOMO", 8, "medium", "Homoglyphs in display name", "", name))
     for label, dom in (("Reply-To", idn.get("reply_domain", "")), ("Return-Path", idn.get("return_domain", ""))):
         if dom and dom != fd:
-            h2 = lookalike_check(dom)
+            h2 = [h for h in lookalike_check(dom) if not h["technique"].startswith("brand in")]
             if h2:
                 sig.append(signal("sender", "LOOKALIKE-AUX", 12, "high",
                                   f"{label} domain is a lookalike of {h2[0]['legit']}",
